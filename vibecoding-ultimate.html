@@ -1,0 +1,2051 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vibecoding Ultimate — 双模式视听合成器</title>
+  
+  <!-- Tone.js: 音频引擎 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+  <!-- MediaPipe Hands: 手势识别 -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+  <style>
+    :root {
+      --bg: #1a1a1e;
+      --panel: rgba(255, 255, 255, 0.06);
+      --fg: #f0f0f5;
+      --muted: rgba(240, 240, 245, 0.5);
+      --accent: #a89cc8;
+      --accent-soft: rgba(168, 156, 200, 0.2);
+      --line: rgba(255, 255, 255, 0.12);
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+      overflow: hidden;
+      letter-spacing: 0.01em;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 摄像头背景 */
+    #cam {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform: scaleX(-1);
+      object-fit: cover;
+      z-index: 0;
+      opacity: 0.3;
+      pointer-events: none;
+    }
+
+    /* 视觉画布 */
+    #stage {
+      position: fixed;
+      inset: 0;
+      display: block;
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    /* 噪点层 */
+    #grain {
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      pointer-events: none;
+      background: radial-gradient(ellipse at center, rgba(0,0,0,0) 40%, rgba(0,0,0,0.6) 100%),
+                  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.08'/%3E%3C/svg%3E");
+    }
+
+    /* 蝴蝶容器 */
+    #butterflies {
+      position: fixed;
+      inset: 0;
+      z-index: 3;
+      pointer-events: none;
+      perspective: 1000px;
+    }
+
+    /* 顶部控制栏 */
+    #topbar {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 28px;
+      background: linear-gradient(180deg, rgba(26,26,30,0.85) 0%, rgba(26,26,30,0) 100%);
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    .brand {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: var(--fg);
+      opacity: 0.9;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      pointer-events: auto;
+    }
+
+    /* 模式切换开关 */
+    .mode-toggle {
+      display: flex;
+      align-items: center;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      padding: 4px;
+      gap: 4px;
+    }
+
+    .mode-btn {
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      cursor: pointer;
+      transition: all 0.3s cubic-bezier(0.22, 0.61, 0.36, 1);
+      border: none;
+      background: transparent;
+    }
+
+    .mode-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* Mic 开关 */
+    .toggle {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .switch {
+      position: relative;
+      width: 44px; height: 24px;
+      background: rgba(255,255,255,0.08);
+      border-radius: 24px;
+      cursor: pointer;
+      transition: background 0.3s;
+      border: 1px solid var(--line);
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px; left: 2px;
+      width: 18px; height: 18px;
+      border-radius: 50%;
+      background: var(--muted);
+      transition: transform 0.3s, background 0.3s;
+    }
+
+    .switch.on { background: var(--accent-soft); }
+    .switch.on::after { transform: translateX(20px); background: var(--accent); }
+
+    /* 录制按钮 */
+    #recBtn {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--panel);
+      color: var(--fg);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 10px 18px;
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      cursor: pointer;
+      backdrop-filter: blur(12px);
+      transition: all 0.3s;
+    }
+
+    #recBtn .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: #e0534f;
+      transition: all 0.3s;
+    }
+
+    #recBtn:hover { border-color: rgba(224,83,79,0.5); }
+    #recBtn.recording {
+      border-color: rgba(224,83,79,0.7);
+      color: #e0534f;
+    }
+    #recBtn.recording .dot { animation: breathe 1.1s ease-in-out infinite; }
+    @keyframes breathe {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(224,83,79,0.6); }
+      50% { opacity: 0.35; box-shadow: 0 0 0 10px rgba(224,83,79,0); }
+    }
+
+    /* HUD 数据面板 */
+    #hud {
+      position: fixed;
+      left: 28px; bottom: 28px;
+      z-index: 10;
+      padding: 18px 22px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      max-width: 320px;
+    }
+
+    #hud .title {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+
+    #hud .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 24px;
+      font-size: 12px;
+      line-height: 2;
+    }
+
+    #hud .row .key {
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    #hud .row .value {
+      color: var(--accent);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 模块化工作区 */
+    #patchBay {
+      position: fixed;
+      inset: 84px 20px 140px 20px;
+      z-index: 9;
+      pointer-events: none;
+    }
+
+    #signalFlow {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      pointer-events: none;
+    }
+
+    .flow-line {
+      fill: none;
+      stroke: rgba(168, 156, 200, 0.8);
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-dasharray: 10 8;
+      filter: drop-shadow(0 0 12px rgba(168, 156, 200, 0.35));
+    }
+
+    .flow-node {
+      fill: rgba(168, 156, 200, 0.95);
+      filter: drop-shadow(0 0 8px rgba(168, 156, 200, 0.55));
+    }
+
+    .module {
+      position: absolute;
+      width: 260px;
+      min-height: 130px;
+      padding: 14px;
+      border-radius: 18px;
+      border: 1px solid var(--line);
+      background: rgba(18, 18, 24, 0.72);
+      backdrop-filter: blur(20px) saturate(140%);
+      -webkit-backdrop-filter: blur(20px) saturate(140%);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+      pointer-events: auto;
+      user-select: none;
+    }
+
+    .module.dragging {
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.38);
+      border-color: rgba(168, 156, 200, 0.5);
+    }
+
+    .module[data-enabled="false"] {
+      opacity: 0.55;
+      filter: saturate(0.7);
+    }
+
+    .module-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+      cursor: grab;
+    }
+
+    .module-header:active {
+      cursor: grabbing;
+    }
+
+    .module-tag {
+      font-size: 10px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .module-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--fg);
+      margin-right: auto;
+    }
+
+    .module-controls {
+      display: flex;
+      gap: 8px;
+    }
+
+    .module-btn {
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--fg);
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 10px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+
+    .module-btn.active {
+      border-color: rgba(168, 156, 200, 0.55);
+      color: var(--accent);
+      background: rgba(168, 156, 200, 0.12);
+    }
+
+    .module-body {
+      display: grid;
+      gap: 12px;
+    }
+
+    .module.collapsed .module-body {
+      display: none;
+    }
+
+    .module-metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .metric-chip {
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .metric-chip .label {
+      display: block;
+      font-size: 9px;
+      color: var(--muted);
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+
+    .metric-chip .metric-value {
+      font-size: 14px;
+      color: var(--fg);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .slider-row {
+      display: grid;
+      grid-template-columns: 74px 1fr 48px;
+      align-items: center;
+      gap: 10px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .slider-row input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+    }
+
+    .param-value {
+      font-size: 11px;
+      color: var(--accent);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .module-footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 10px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .signal-meter {
+      position: relative;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+    }
+
+    .signal-meter span {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, rgba(168, 156, 200, 0.45), rgba(242, 166, 90, 0.9));
+    }
+
+    /* 手势图例 */
+    #legend {
+      position: fixed;
+      right: 28px; bottom: 28px;
+      z-index: 10;
+      display: flex;
+      gap: 16px;
+      pointer-events: none;
+    }
+
+    .handCard {
+      width: 165px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 14px 16px;
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      transition: all 0.3s;
+      opacity: 0.6;
+    }
+
+    .handCard.active {
+      opacity: 1;
+      border-color: var(--accent);
+      box-shadow: 0 0 24px var(--accent-soft);
+      transform: translateY(-4px);
+    }
+
+    .handCard .head {
+      display: flex; align-items: center; gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .handCard .head svg { width: 28px; height: 32px; flex: none; }
+    .handCard .head .name {
+      font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase;
+      font-weight: 600; color: var(--fg);
+    }
+
+    .handCard ul { list-style: none; }
+    .handCard li {
+      display: flex; justify-content: space-between; gap: 10px;
+      font-size: 10px; line-height: 1.9; color: var(--muted);
+    }
+
+    /* 启动提示层 */
+    #tapHint {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 26px;
+      background: radial-gradient(circle at 50% 45%, rgba(26,26,30,0.6) 0%, rgba(10,10,14,0.88) 75%);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      cursor: pointer;
+      transition: opacity 0.7s ease;
+    }
+
+    #tapHint .ring {
+      width: 88px; height: 88px;
+      border-radius: 50%;
+      border: 1px solid var(--accent);
+      position: relative;
+      animation: pulse 2s ease-in-out infinite;
+    }
+
+    #tapHint .ring::after {
+      content: "";
+      position: absolute;
+      top: 50%; left: 50%;
+      width: 0; height: 0;
+      border-left: 16px solid var(--accent);
+      border-top: 10px solid transparent;
+      border-bottom: 10px solid transparent;
+      transform: translate(-40%, -50%);
+    }
+
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); transform: scale(1); }
+      50% { box-shadow: 0 0 0 18px rgba(168,156,200,0); transform: scale(1.05); }
+    }
+
+    #tapHint p {
+      color: var(--fg);
+      font-size: 16px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      font-weight: 300;
+    }
+
+    #tapHint p b { color: var(--accent); font-weight: 500; }
+
+    #tapHint #errMsg {
+      color: #e0534f;
+      font-size: 12px;
+      max-width: 460px;
+      text-align: center;
+      line-height: 1.6;
+      min-height: 18px;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+
+    #tapHint.hidden { opacity: 0; pointer-events: none; }
+
+    /* 真实 DOM 蝴蝶样式 */
+    .butterfly {
+      position: absolute;
+      width: 80px;
+      height: 80px;
+      transform-style: preserve-3d;
+      pointer-events: none;
+      z-index: 10;
+      perspective: 1000px;
+    }
+
+    .butterfly-inner {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+    }
+
+    .wing {
+      position: absolute;
+      width: 35px;
+      height: 50px;
+      top: 15px;
+      background-size: cover;
+      background-position: center;
+      transform-style: preserve-3d;
+      backface-visibility: hidden;
+    }
+
+    .wing-left {
+      left: 2px;
+      transform-origin: right center;
+      background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 140"><path d="M50 70 Q20 10 5 50 Q20 80 50 130 Q80 80 95 50 Q80 10 50 70" fill="%23a89cc8" opacity="0.8"/><path d="M50 70 Q30 25 15 55 Q35 75 50 115 Q65 75 85 55 Q70 25 50 70" fill="%23c4b7e0" opacity="0.6"/></svg>');
+    }
+
+    .wing-right {
+      right: 2px;
+      transform-origin: left center;
+      background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 140"><path d="M50 70 Q80 10 95 50 Q80 80 50 130 Q20 80 5 50 Q20 10 50 70" fill="%23a89cc8" opacity="0.8"/><path d="M50 70 Q70 25 85 55 Q65 75 50 115 Q35 75 15 55 Q30 25 50 70" fill="%23c4b7e0" opacity="0.6"/></svg>');
+    }
+
+    .body {
+      position: absolute;
+      width: 8px;
+      height: 55px;
+      left: 50%;
+      top: 12px;
+      transform: translateX(-50%);
+      background: linear-gradient(to bottom, #6b5b7a, #4a3f5a);
+      border-radius: 4px;
+      z-index: 2;
+    }
+
+    /* 扑翅动画 */
+    @keyframes flapLeft {
+      0%, 100% { transform: rotateY(0deg); }
+      50% { transform: rotateY(70deg); }
+    }
+
+    @keyframes flapRight {
+      0%, 100% { transform: rotateY(0deg); }
+      50% { transform: rotateY(-70deg); }
+    }
+  </style>
+</head>
+
+<body>
+  <!-- 摄像头背景 -->
+  <video id="cam" autoplay playsinline muted></video>
+  <!-- 视觉画布 -->
+  <canvas id="stage"></canvas>
+  <!-- 噪点层 -->
+  <div id="grain"></div>
+  <!-- 蝴蝶容器 -->
+  <div id="butterflies"></div>
+
+  <!-- 顶部控制栏 -->
+  <div id="topbar">
+    <div class="brand">VibeCoding Ultimate</div>
+    <div class="controls">
+      <div class="mode-toggle">
+        <button class="mode-btn active" id="synthMode">Synth</button>
+        <button class="mode-btn" id="vocalMode">Vocal</button>
+      </div>
+      
+      <div class="toggle">
+        <span>Mic</span>
+        <div id="micSwitch" class="switch"></div>
+      </div>
+      
+      <button id="recBtn" disabled>
+        <span class="dot"></span>
+        <span id="recLabel">REC</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="patchBay">
+    <svg id="signalFlow" viewBox="0 0 100 100" preserveAspectRatio="none">
+      <path id="flowSynthToMaster" class="flow-line" d=""></path>
+      <path id="flowVocalToMaster" class="flow-line" d=""></path>
+      <circle id="flowSynthNode" class="flow-node" r="4"></circle>
+      <circle id="flowVocalNode" class="flow-node" r="4"></circle>
+      <circle id="flowMasterNode" class="flow-node" r="4"></circle>
+    </svg>
+
+    <div class="module" id="moduleSynth" data-module="synth" data-enabled="true" style="left: 40px; top: 70px;">
+      <div class="module-header">
+        <span class="module-tag">Instrument</span>
+        <span class="module-title">Synth Engine</span>
+        <div class="module-controls">
+          <button class="module-btn active" data-action="toggle">On</button>
+          <button class="module-btn" data-action="collapse">Fold</button>
+        </div>
+      </div>
+      <div class="module-body">
+        <div class="module-metrics">
+          <div class="metric-chip"><span class="label">Gesture</span><span class="metric-value" id="synthGestureMetric">Idle</span></div>
+          <div class="metric-chip"><span class="label">Energy</span><span class="metric-value" id="synthEnergyMetric">0%</span></div>
+        </div>
+        <div class="slider-row"><span>Detune</span><input id="synthDepthDetune" type="range" min="0" max="100" value="78"><span class="param-value" id="synthDepthDetuneVal">78%</span></div>
+        <div class="slider-row"><span>Filter</span><input id="synthDepthFilter" type="range" min="0" max="100" value="72"><span class="param-value" id="synthDepthFilterVal">72%</span></div>
+        <div class="slider-row"><span>Motion</span><input id="synthDepthMotion" type="range" min="0" max="100" value="68"><span class="param-value" id="synthDepthMotionVal">68%</span></div>
+        <div class="signal-meter"><span id="synthMeterBar"></span></div>
+        <div class="module-footer"><span>Gesture -> Synth</span><span id="synthStatus">Ready</span></div>
+      </div>
+    </div>
+
+    <div class="module" id="moduleVocal" data-module="vocal" data-enabled="true" style="left: 360px; top: 240px;">
+      <div class="module-header">
+        <span class="module-tag">Effect</span>
+        <span class="module-title">Vocal Harmony</span>
+        <div class="module-controls">
+          <button class="module-btn active" data-action="toggle">On</button>
+          <button class="module-btn" data-action="collapse">Fold</button>
+        </div>
+      </div>
+      <div class="module-body">
+        <div class="module-metrics">
+          <div class="metric-chip"><span class="label">Chord</span><span class="metric-value" id="vocalChordMetric">Major</span></div>
+          <div class="metric-chip"><span class="label">Motion</span><span class="metric-value" id="vocalMotionMetric">0%</span></div>
+        </div>
+        <div class="slider-row"><span>Harmony</span><input id="vocalDepthHarmony" type="range" min="0" max="100" value="72"><span class="param-value" id="vocalDepthHarmonyVal">72%</span></div>
+        <div class="slider-row"><span>Delay</span><input id="vocalDepthDelay" type="range" min="0" max="100" value="58"><span class="param-value" id="vocalDepthDelayVal">58%</span></div>
+        <div class="slider-row"><span>Color</span><input id="vocalDepthColor" type="range" min="0" max="100" value="64"><span class="param-value" id="vocalDepthColorVal">64%</span></div>
+        <div class="signal-meter"><span id="vocalMeterBar"></span></div>
+        <div class="module-footer"><span>Gesture -> Harmony</span><span id="vocalStatus">Ready</span></div>
+      </div>
+    </div>
+
+    <div class="module" id="moduleMaster" data-module="master" data-enabled="true" style="left: 700px; top: 150px; width: 220px;">
+      <div class="module-header">
+        <span class="module-tag">Output</span>
+        <span class="module-title">Master Bus</span>
+        <div class="module-controls">
+          <button class="module-btn active" data-action="toggle">On</button>
+          <button class="module-btn" data-action="collapse">Fold</button>
+        </div>
+      </div>
+      <div class="module-body">
+        <div class="module-metrics">
+          <div class="metric-chip"><span class="label">Level</span><span class="metric-value" id="masterLevelMetric">0%</span></div>
+          <div class="metric-chip"><span class="label">Route</span><span class="metric-value">A/V</span></div>
+        </div>
+        <div class="signal-meter"><span id="masterMeterBar"></span></div>
+        <div class="module-footer"><span>Synth + Vocal -> Out</span><span id="masterStatus">Ready</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- HUD 参数显示 -->
+  <div id="hud">
+    <div class="title" id="hudMode">Synth Mode</div>
+    <div id="hudContent">
+      <div class="row"><span class="key">Detune</span><span class="value" id="detuneVal">0%</span></div>
+      <div class="row"><span class="key">Cutoff</span><span class="value" id="cutoffVal">2.0 kHz</span></div>
+      <div class="row"><span class="key">LFO Depth</span><span class="value" id="lfoVal">0%</span></div>
+      <div class="row"><span class="key">Arp Speed</span><span class="value" id="arpVal">1.0</span></div>
+      <div class="row"><span class="key">Left Gesture</span><span class="value" id="leftGestureVal">未检测</span></div>
+      <div class="row"><span class="key">Right Gesture</span><span class="value" id="rightGestureVal">未检测</span></div>
+      <div class="row"><span class="key">Tracking</span><span class="value" id="trackingVal">Idle</span></div>
+    </div>
+  </div>
+
+  <!-- 手势图例 -->
+  <div id="legend">
+    <div class="handCard" id="cardL">
+      <div class="head">
+        <svg viewBox="0 0 40 48" fill="none">
+          <path d="M11 26V12c0-2 3-2 3 0v9M14 21v-13c0-2 3-2 3 0v13M17 21V6c0-2 3-2 3 0v15M20 21V9c0-2 3-2 3 0v14"
+                stroke="#48d6c2" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M23 21c2-4 6-6 7-3 1 2-2 5-2 5M11 21c-3 1-5 4-3 9 1.5 4 4 8 9 9 7 1.5 11-3 12-9 .5-3 .5-7 0-9"
+                stroke="#48d6c2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="name">Left</span>
+      </div>
+      <ul id="leftHandDesc">
+        <li><span>X</span><span>Detune</span></li>
+        <li><span>Y</span><span>Cutoff</span></li>
+        <li><span>Pinch</span><span>Resonance</span></li>
+      </ul>
+    </div>
+
+    <div class="handCard" id="cardR">
+      <div class="head">
+        <svg viewBox="0 0 40 48" fill="none" style="transform:scaleX(-1)">
+          <path d="M11 26V12c0-2 3-2 3 0v9M14 21v-13c0-2 3-2 3 0v13M17 21V6c0-2 3-2 3 0v15M20 21V9c0-2 3-2 3 0v14"
+                stroke="#f2a65a" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M23 21c2-4 6-6 7-3 1 2-2 5-2 5M11 21c-3 1-5 4-3 9 1.5 4 4 8 9 9 7 1.5 11-3 12-9 .5-3 .5-7 0-9"
+                stroke="#f2a65a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="name">Right</span>
+      </div>
+      <ul id="rightHandDesc">
+        <li><span>X</span><span>Arp Speed</span></li>
+        <li><span>Y</span><span>LFO Depth</span></li>
+        <li><span>Open</span><span>Gate</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- 启动提示 -->
+  <div id="tapHint">
+    <div class="ring"></div>
+    <p>点击任意位置 <b>启动引擎</b></p>
+    <div id="errMsg"></div>
+  </div>
+
+  <script>
+    // ==============================================
+    // 全局错误处理
+    // ==============================================
+    function showError(msg) {
+      const el = document.getElementById('errMsg');
+      if (el) el.textContent = msg;
+    }
+    window.addEventListener('error', (e) => {
+      showError('脚本错误: ' + (e.message || e.error || '未知') + ' @ ' + (e.filename || '').split('/').pop() + ':' + (e.lineno || '?'));
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      showError('异步错误: ' + (e.reason && e.reason.message ? e.reason.message : e.reason));
+    });
+
+    // ==============================================
+    // 全局状态
+    // ==============================================
+    const State = {
+      started: false,
+      mode: 'synth', // 'synth' 或 'vocal'
+      micOn: false,
+      recording: false,
+      L: { x: 0.5, y: 0.5, z: 0.5, pinch: 0.5, present: false, open: 0.5, fingers: 0, speed: 0, dir: 0, px: 0.5, py: 0.5 },
+      R: { x: 0.5, y: 0.5, z: 0.5, open: 0.5, present: false, fingers: 0, speed: 0, dir: 0, px: 0.5, py: 0.5 },
+      audioLevel: 0,
+      distortion: 0,
+      gateOpen: true,
+      gestureLabels: { L: '未检测', R: '未检测' },
+      lastLabels: { L: '未检测', R: '未检测' },
+      gestureChanges: 0,      // 最近一秒内手势状态变化次数
+      gestureRate: 0,         // 操作频次 (0..1 归一化)
+      trackingStatus: 'Idle',
+      lastFrameLatencyMs: 0
+    };
+
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function classifyGesture(hand) {
+      if (!hand.present) return '未检测';
+      if (hand.pinch < 0.25) return 'Pinch';
+      if (hand.open < 0.22 && hand.fingers <= 1) return 'Fist';
+      if (hand.fingers === 1 && hand.open > 0.32) return 'Point';
+      if (hand.fingers === 2) return 'Peace';
+      if (hand.fingers >= 4 && hand.open > 0.52) return 'Open Palm';
+      return 'Tracking';
+    }
+
+    function getHarmonyPreset(y) {
+      if (y < 0.25) {
+        return { name: 'Major 7th', intervals: [4, 11], gains: [0.36, 0.24] };
+      }
+      if (y < 0.55) {
+        return { name: 'Minor', intervals: [3, 7], gains: [0.44, 0.3] };
+      }
+      if (y < 0.8) {
+        return { name: 'Major', intervals: [4, 7], gains: [0.42, 0.28] };
+      }
+      return { name: 'Power Stack', intervals: [7, 12], gains: [0.34, 0.18] };
+    }
+
+    // ==============================================
+    // 音频引擎
+    // ==============================================
+    const Audio = {
+      ready: false,
+      
+      // 合成器模式组件
+      synth: null,
+      subSynth: null,
+      filter: null,
+      lfo: null,
+      tremolo: null,
+      chorus: null,
+      reverb: null,
+      arpeggiator: null,
+      
+      // 人声模式组件
+      mic: null,
+      vocalInput: null,
+      vocalSum: null,
+      synthBus: null,
+      vocalBus: null,
+      dryGain: null,
+      pitchShift1: null,
+      pitchShift2: null,
+      harmonyGain1: null,
+      harmonyGain2: null,
+      vocalChorus: null,
+      vocalReverb: null,
+      vocalDelay: null,
+      
+      // 通用组件
+      masterGain: null,
+      meter: null,
+      mediaStreamDest: null,
+      
+      // 琶音器状态
+      arpNotes: ['C3', 'E3', 'G3', 'B3', 'C4'],
+      arpIndex: 0,
+      arpInterval: null,
+      arpSpeed: 0.5,
+      
+      // 当前和弦（人声模式）
+      currentChord: 'major',
+      supportsPitchShift: false,
+      
+      init() {
+        // ==========================================
+        // 通用音频链
+        // ==========================================
+        this.masterGain = new Tone.Gain(0.85);
+        this.meter = new Tone.Meter({ smoothing: 0.85 });
+        this.mediaStreamDest = Tone.getContext().createMediaStreamDestination();
+        this.synthBus = new Tone.Gain(1);
+        this.vocalBus = new Tone.Gain(0);
+        
+        // ==========================================
+        // 合成器模式初始化
+        // ==========================================
+        this.synth = new Tone.PolySynth(Tone.Synth, {
+          maxPolyphony: 8,
+          volume: -6
+        });
+        
+        // 温暖的 supersaw 风格音色
+        this.synth.set({
+          oscillator: { type: 'sawtooth' },
+          envelope: { attack: 0.08, decay: 0.3, sustain: 0.6, release: 1.8 },
+          filter: { type: 'lowpass', Q: 2 },
+          filterEnvelope: { attack: 0.02, decay: 0.4, sustain: 0.7, release: 1.5, baseFrequency: 200, octaves: 4 }
+        });
+        
+        // 副合成器 - 加厚声音
+        this.subSynth = new Tone.PolySynth(Tone.Synth, {
+          maxPolyphony: 8,
+          volume: -12
+        });
+        this.subSynth.set({
+          oscillator: { type: 'sine' },
+          envelope: { attack: 0.1, decay: 0.4, sustain: 0.5, release: 2 }
+        });
+        
+        // 效果器链
+        this.filter = new Tone.Filter({ frequency: 2000, type: 'lowpass', Q: 1.5, rolloff: -24 });
+        this.lfo = new Tone.LFO({ frequency: 4, min: 0, max: 1000 });
+        this.lfo.connect(this.filter.frequency);
+        
+        this.tremolo = new Tone.Tremolo({ frequency: 5, depth: 0 }).start();
+        this.chorus = new Tone.Chorus({ frequency: 1.2, delayTime: 3, depth: 0.3, wet: 0.3 }).start();
+        this.reverb = new Tone.Reverb({ decay: 3.5, wet: 0.25, preDelay: 0.03 });
+        
+        // 连接合成器链
+        this.synth.connect(this.filter);
+        this.subSynth.connect(this.filter);
+        this.filter.connect(this.tremolo);
+        this.tremolo.connect(this.chorus);
+        this.chorus.connect(this.reverb);
+        this.reverb.connect(this.synthBus);
+        
+        // ==========================================
+        // 人声模式初始化
+        // ==========================================
+        this.mic = new Tone.UserMedia();
+        this.vocalInput = new Tone.Gain(1);
+        this.vocalSum = new Tone.Gain(1);
+        this.dryGain = new Tone.Gain(0.8);
+        this.supportsPitchShift = typeof Tone.PitchShift === 'function';
+        this.pitchShift1 = this.supportsPitchShift ? new Tone.PitchShift({ pitch: 4, windowSize: 0.1, feedback: 0, delayTime: 0 }) : null;
+        this.pitchShift2 = this.supportsPitchShift ? new Tone.PitchShift({ pitch: 7, windowSize: 0.1, feedback: 0, delayTime: 0 }) : null;
+        this.harmonyGain1 = new Tone.Gain(0.4);
+        this.harmonyGain2 = new Tone.Gain(0.3);
+        this.vocalChorus = new Tone.Chorus({ frequency: 0.8, delayTime: 2.5, depth: 0.25, wet: 0.16 }).start();
+        this.vocalDelay = new Tone.PingPongDelay({ delayTime: 0.22, feedback: 0.22, wet: 0.25 });
+        this.vocalReverb = new Tone.Reverb({ decay: 2.8, wet: 0.22, preDelay: 0.03 });
+
+        // 连接人声链
+        this.mic.connect(this.vocalInput);
+        this.vocalInput.connect(this.dryGain);
+        if (this.pitchShift1 && this.pitchShift2) {
+          this.vocalInput.connect(this.pitchShift1);
+          this.vocalInput.connect(this.pitchShift2);
+          this.pitchShift1.connect(this.harmonyGain1);
+          this.pitchShift2.connect(this.harmonyGain2);
+        }
+
+        this.dryGain.connect(this.vocalSum);
+        this.harmonyGain1.connect(this.vocalSum);
+        this.harmonyGain2.connect(this.vocalSum);
+        this.vocalSum.connect(this.vocalChorus);
+        this.vocalChorus.connect(this.vocalDelay);
+        this.vocalDelay.connect(this.vocalReverb);
+        this.vocalReverb.connect(this.vocalBus);
+
+        // 连接到主输出和录制
+        this.synthBus.connect(this.masterGain);
+        this.vocalBus.connect(this.masterGain);
+
+        this.masterGain.connect(this.meter);
+        this.masterGain.connect(Tone.Destination);
+        this.masterGain.connect(this.mediaStreamDest);
+        
+        this.ready = true;
+        this.applyHarmonyPreset(getHarmonyPreset(0.7));
+        this.setMode(State.mode);
+        
+        // 启动琶音器（慢速开始）
+        this.startArpeggiator(0.5);
+      },
+
+      setMode(mode) {
+        if (!this.ready) return;
+        const now = Tone.now();
+        // 模块旁通(bypass): 模式激活 AND 模块开启 才放行该总线
+        const synthOn = (typeof ModuleRack !== 'undefined') ? ModuleRack.enabled.synth : true;
+        const vocalOn = (typeof ModuleRack !== 'undefined') ? ModuleRack.enabled.vocal : true;
+        const synthGain = (mode === 'synth' && synthOn) ? 1 : 0;
+        const vocalGain = (mode === 'vocal' && vocalOn) ? 1 : 0;
+        this.synthBus.gain.rampTo(synthGain, 0.12, now);
+        this.vocalBus.gain.rampTo(vocalGain, 0.12, now);
+      },
+
+      applyHarmonyPreset(preset) {
+        this.currentChord = preset.name;
+        if (this.pitchShift1 && this.pitchShift2) {
+          this.pitchShift1.pitch = preset.intervals[0];
+          this.pitchShift2.pitch = preset.intervals[1];
+        }
+        this.harmonyGain1.gain.rampTo(preset.gains[0], 0.08);
+        this.harmonyGain2.gain.rampTo(preset.gains[1], 0.08);
+      },
+      
+      startArpeggiator(speed) {
+        if (this.arpInterval) {
+          clearInterval(this.arpInterval);
+        }
+        
+        this.arpSpeed = speed;
+        const intervalMs = Math.max(100, 600 - speed * 450);
+        
+        this.arpInterval = setInterval(() => {
+          if (State.mode === 'synth' && State.L.present && State.gateOpen) {
+            const note = this.arpNotes[this.arpIndex];
+            const detune = State.L.x * 40 - 20; // -20 到 +20 cents
+            
+            this.synth.set({ detune: detune });
+            this.subSynth.set({ detune: detune - 10 });
+            
+            this.synth.triggerAttackRelease(note, '8n');
+            this.subSynth.triggerAttackRelease(Tone.Frequency(note).transpose(-12).toNote(), '8n');
+            
+            this.arpIndex = (this.arpIndex + 1) % this.arpNotes.length;
+          }
+        }, intervalMs);
+      },
+      
+      async setMic(on) {
+        if (!this.ready) return;
+        if (on) {
+          try {
+            await this.mic.open();
+            State.micOn = true;
+            State.trackingStatus = this.supportsPitchShift ? 'Mic Ready' : 'Mic Ready · No PitchShift';
+          } catch (e) {
+            console.warn('Mic open failed:', e);
+            State.micOn = false;
+            State.trackingStatus = 'Mic Failed';
+          }
+        } else {
+          this.mic.close();
+          State.micOn = false;
+        }
+      }
+    };
+
+    // ==============================================
+    // 手势到音频的映射
+    // ==============================================
+    const Mapper = {
+      update() {
+        if (!Audio.ready) return;
+        
+        const { L, R } = State;
+        const now = Tone.now();
+        const ramp = 0.08;
+        
+        if (State.mode === 'synth') {
+          this.updateSynthMode(L, R, now, ramp);
+        } else {
+          this.updateVocalMode(L, R, now, ramp);
+        }
+        
+        // 更新音量可视化
+        const db = Audio.meter.getValue();
+        const lvl = (typeof db === 'number') ? db : -60;
+        State.audioLevel = Math.max(0, Math.min(1, (lvl + 60) / 60));
+      },
+      
+      updateSynthMode(L, R, now, ramp) {
+        // 模块面板深度系数 (0..1), 由 Ableton 风格滑块控制
+        const dDetune = ModuleRack.depth.synthDetune;
+        const dFilter = ModuleRack.depth.synthFilter;
+        const dMotion = ModuleRack.depth.synthMotion;
+        // 操作频次: 手势变化越频繁, 音色越激烈 (额外失谐/调制能量)
+        const energy = State.gestureRate;
+
+        // 左手 X: 失谐 (受 Detune 深度 + 操作频次叠加扩展失谐范围)
+        const detune = (L.x * 40 - 20) * (0.3 + dDetune) + energy * 25 * dDetune;
+
+        // 左手 Y: 滤波器截止频率 (Filter 深度缩放扫频行程)
+        const fullCutoff = 80 * Math.pow(12000 / 80, 1 - L.y);
+        const cutoff = 200 + (fullCutoff - 200) * (0.25 + 0.75 * dFilter);
+        Audio.filter.frequency.rampTo(cutoff, ramp, now);
+
+        // 左手捏合: 滤波器 Q 值 (Filter 深度增强共振)
+        const q = 0.5 + (1 - L.pinch) * 4 * (0.4 + dFilter);
+        Audio.filter.Q.rampTo(q, ramp, now);
+
+        // 右手 Y: LFO / Tremolo 深度 (Motion 深度 + 操作频次)
+        const lfoDepth = R.present ? (1 - R.y) : 0;
+        const motion = lfoDepth * (0.3 + dMotion) + energy * 0.4 * dMotion;
+        Audio.tremolo.depth.rampTo(Math.min(1, motion * 0.9), ramp, now);
+        // Tremolo 速率随操作频次加快, 强化"手势越快, 律动越急"的感知
+        Audio.tremolo.frequency.rampTo(3 + energy * 9 * dMotion, ramp, now);
+        if (motion > 0.08) {
+          Audio.lfo.start();
+          Audio.lfo.amplitude.rampTo(motion * 1800, ramp, now);
+        } else {
+          Audio.lfo.amplitude.rampTo(0, ramp, now);
+        }
+
+        // 右手 X: 琶音器速度 (Motion 深度扩展速度上限)
+        if (R.present) {
+          const newSpeed = R.x * (0.5 + dMotion);
+          if (Math.abs(newSpeed - Audio.arpSpeed) > 0.05) {
+            Audio.startArpeggiator(newSpeed);
+          }
+        }
+
+        
+        // 右手开合: 门限
+        if (R.present) {
+          const shouldOpen = R.open > 0.5;
+          if (shouldOpen && !State.gateOpen) {
+            State.gateOpen = true;
+            Audio.masterGain.gain.rampTo(0.85, 0.05, now);
+          } else if (!shouldOpen && State.gateOpen) {
+            State.gateOpen = false;
+            Audio.masterGain.gain.rampTo(0, 0.1, now);
+          }
+        }
+        
+        // 更新 HUD
+        document.getElementById('detuneVal').textContent = `${Math.round(detune)} cents`;
+        document.getElementById('cutoffVal').textContent = cutoff >= 1000 
+          ? `${(cutoff/1000).toFixed(1)} kHz` 
+          : `${Math.round(cutoff)} Hz`;
+        document.getElementById('lfoVal').textContent = `${Math.round(lfoDepth * 100)}%`;
+        document.getElementById('arpVal').textContent = Audio.arpSpeed.toFixed(2);
+      },
+      
+      updateVocalMode(L, R, now, ramp) {
+        // 模块面板深度系数 (0..1)
+        const dHarmony = ModuleRack.depth.vocalHarmony;
+        const dDelay = ModuleRack.depth.vocalDelay;
+        const dColor = ModuleRack.depth.vocalColor;
+        const energy = State.gestureRate;
+
+        // 左手 Y: 改变和声类型 (Harmony 深度缩放和声声部音量)
+        if (L.present) {
+          const preset = getHarmonyPreset(L.y);
+          // 复制预设并按 Harmony 深度缩放增益, 让滑块真正影响和声厚度
+          Audio.applyHarmonyPreset({
+            name: preset.name,
+            intervals: preset.intervals,
+            gains: [preset.gains[0] * (0.2 + dHarmony), preset.gains[1] * (0.2 + dHarmony)]
+          });
+
+          // 左手 X: 混响 (Color 深度参与空间感)
+          const revWet = 0.1 + L.x * 0.6 * (0.4 + dColor);
+          Audio.vocalReverb.wet.rampTo(Math.min(0.9, revWet), ramp, now);
+        }
+
+        // 右手 Y: 合唱效果 (Color 深度缩放晕眩感)
+        if (R.present) {
+          const chorusWet = (0.1 + (1 - R.y) * 0.6) * (0.3 + dColor);
+          Audio.vocalChorus.wet.rampTo(Math.min(0.95, chorusWet), ramp, now);
+        }
+
+        // 右手 X: 延迟反馈 (Delay 深度 + 操作频次延展回声密度)
+        if (R.present) {
+          const delayFeedback = Math.min(0.85, R.x * 0.6 * (0.3 + dDelay) + energy * 0.2 * dDelay);
+          Audio.vocalDelay.feedback.rampTo(delayFeedback, ramp, now);
+          Audio.vocalDelay.delayTime.rampTo(0.08 + R.x * 0.32, ramp, now);
+          Audio.vocalDelay.wet.rampTo(Math.min(0.6, 0.15 + dDelay * 0.45), ramp, now);
+        }
+
+        // 更新 HUD
+        document.getElementById('detuneVal').textContent = Audio.currentChord;
+        document.getElementById('cutoffVal').textContent = `${Math.round(Audio.vocalReverb.wet.value * 100)}%`;
+        document.getElementById('lfoVal').textContent = `${Math.round(Audio.vocalChorus.wet.value * 100)}%`;
+        document.getElementById('arpVal').textContent = Audio.vocalDelay.feedback.value.toFixed(2);
+      }
+
+    };
+
+    // ==============================================
+    // 手势识别 (彻底修复 + 调试日志)
+    // ==============================================
+    const Gestures = {
+      hands: null,
+      running: false,
+      cameraFeed: null,
+      
+      smooth(prev, target, a = 0.2) {
+        return prev + (target - prev) * a;
+      },
+      
+      async init(video) {
+        console.log('🎯 初始化 MediaPipe Hands...');
+        
+        if (typeof Hands === 'undefined') {
+          console.error('❌ MediaPipe Hands 未加载!');
+          showError('MediaPipe 库加载失败，请刷新页面重试');
+          return;
+        }
+        
+        try {
+          this.hands = new Hands({
+            locateFile: (file) => {
+              console.log(`📦 加载 MediaPipe 文件: ${file}`);
+              return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+          });
+          
+          this.hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.6
+          });
+          
+          this.hands.onResults((results) => {
+            if (results.multiHandLandmarks?.length) {
+              console.log('✋ Hands detected!', results.multiHandLandmarks.length, 'hands');
+            }
+            this.onResults(results);
+          });
+          
+          console.log('✅ MediaPipe Hands 初始化完成!');
+
+          if (video.readyState < 2) {
+            await new Promise((resolve) => {
+              video.onloadedmetadata = () => resolve();
+            });
+          }
+          try {
+            await video.play();
+          } catch (e) {
+            console.warn('video.play() skipped:', e);
+          }
+          
+          // 启动摄像头帧循环
+          this.running = true;
+          
+          const processFrame = async () => {
+            if (!this.running) return;
+            
+            if (video.readyState >= 2) {
+              const frameStart = performance.now();
+              try {
+                await this.hands.send({ image: video });
+                State.lastFrameLatencyMs = performance.now() - frameStart;
+                State.trackingStatus = 'Tracking Live';
+              } catch (e) {
+                console.warn('⚠️ 帧处理错误:', e);
+                State.trackingStatus = 'Tracking Error';
+              }
+            }
+            
+            requestAnimationFrame(processFrame);
+          };
+          
+          processFrame();
+          console.log('🎬 手势识别引擎已启动!');
+          
+        } catch (e) {
+          console.error('❌ MediaPipe 初始化失败:', e);
+          showError('手势识别初始化失败: ' + e.message);
+        }
+      },
+      
+      openness(landmarks) {
+        const wrist = landmarks[0];
+        const tips = [8, 12, 16, 20];
+        const ref = Math.hypot(landmarks[5].x - landmarks[17].x, landmarks[5].y - landmarks[17].y) + 1e-6;
+        let sum = 0;
+        for (const t of tips) {
+          sum += Math.hypot(landmarks[t].x - wrist.x, landmarks[t].y - wrist.y);
+        }
+        const avg = (sum / tips.length) / ref;
+        return Math.max(0, Math.min(1, (avg - 1.1) / 1.0));
+      },
+      
+      sizeZ(landmarks) {
+        const w = Math.hypot(landmarks[5].x - landmarks[17].x, landmarks[5].y - landmarks[17].y);
+        return Math.max(0, Math.min(1, (w - 0.05) / 0.22));
+      },
+      
+      pinch(landmarks) {
+        const ref = Math.hypot(landmarks[5].x - landmarks[17].x, landmarks[5].y - landmarks[17].y) + 1e-6;
+        const d = Math.hypot(landmarks[4].x - landmarks[8].x, landmarks[4].y - landmarks[8].y) / ref;
+        return Math.max(0, Math.min(1, d / 1.4));
+      },
+      
+      countFingers(landmarks, isUserLeft) {
+        let count = 0;
+        const tips = [8, 12, 16, 20];
+        const pips = [6, 10, 14, 18];
+        
+        for (let i = 0; i < 4; i++) {
+          if (landmarks[tips[i]].y < landmarks[pips[i]].y - 0.02) count++;
+        }
+        
+        const thumbOut = isUserLeft
+          ? landmarks[4].x > landmarks[3].x + 0.02
+          : landmarks[4].x < landmarks[3].x - 0.02;
+        if (thumbOut) count++;
+        
+        return count;
+      },
+      
+      onResults(results) {
+        State.L.present = false;
+        State.R.present = false;
+        
+        if (results.multiHandLandmarks && results.multiHandedness) {
+          for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+            const landmarks = results.multiHandLandmarks[i];
+            const label = results.multiHandedness[i].label;
+            const isUserLeft = label === 'Right';
+            const palm = landmarks[9];
+            const indexTip = landmarks[8]; // 食指指尖用于蝴蝶跟随
+            
+            if (isUserLeft) {
+              State.L.present = true;
+              const nx = this.smooth(State.L.x, palm.x);
+              const ny = this.smooth(State.L.y, palm.y);
+              this.trackMotion(State.L, nx, ny);
+              State.L.x = nx;
+              State.L.y = ny;
+              State.L.z = this.smooth(State.L.z, this.sizeZ(landmarks));
+              State.L.pinch = this.smooth(State.L.pinch, this.pinch(landmarks));
+              State.L.open = this.smooth(State.L.open, this.openness(landmarks));
+              State.L.fingers = this.countFingers(landmarks, true);
+              State.gestureLabels.L = classifyGesture(State.L);
+              // 传递食指指尖位置给蝴蝶
+              GestureFX.feed('L', indexTip.x, indexTip.y);
+            } else {
+              State.R.present = true;
+              const nx = this.smooth(State.R.x, palm.x);
+              const ny = this.smooth(State.R.y, palm.y);
+              this.trackMotion(State.R, nx, ny);
+              State.R.x = nx;
+              State.R.y = ny;
+              State.R.z = this.smooth(State.R.z, this.sizeZ(landmarks));
+              State.R.open = this.smooth(State.R.open, this.openness(landmarks), 0.35);
+              State.R.fingers = this.countFingers(landmarks, false);
+              State.gestureLabels.R = classifyGesture(State.R);
+              // 传递食指指尖位置给蝴蝶
+              GestureFX.feed('R', indexTip.x, indexTip.y);
+            }
+          }
+        } else {
+          State.gestureLabels.L = '未检测';
+          State.gestureLabels.R = '未检测';
+          State.trackingStatus = 'No Hands';
+        }
+
+        // 统计手势状态变化频次（操作频次 → 调制量）
+        ['L', 'R'].forEach((h) => {
+          if (State.gestureLabels[h] !== State.lastLabels[h]) {
+            State.gestureChanges++;
+            State.lastLabels[h] = State.gestureLabels[h];
+          }
+        });
+        
+        // 更新 UI
+        document.getElementById('cardL').classList.toggle('active', State.L.present);
+        document.getElementById('cardR').classList.toggle('active', State.R.present);
+      },
+
+      // 计算手势位移速度与方向（供蝴蝶轨迹与音频调制使用）
+      trackMotion(hand, nx, ny) {
+        const dx = nx - hand.px;
+        const dy = ny - hand.py;
+        const inst = Math.min(1, Math.hypot(dx, dy) * 12); // 归一化速度
+        hand.speed = hand.speed + (inst - hand.speed) * 0.4;
+        if (inst > 0.02) hand.dir = Math.atan2(dy, dx);
+        hand.px = nx;
+        hand.py = ny;
+      }
+    };
+
+    // 每秒衰减一次手势变化计数，转成 0..1 的操作频次
+    setInterval(() => {
+      State.gestureRate = Math.min(1, State.gestureChanges / 6);
+      State.gestureChanges = 0;
+    }, 1000);
+
+    // ==============================================
+    // 模块化机架 (Ableton 风格) — 拖拽 / 旁通 / 折叠 / 参数深度 / 信号流
+    // (必须在 resize() 于加载时被调用之前完成声明, 避免 TDZ ReferenceError)
+    // ==============================================
+    const ModuleRack = {
+      // 各模块参数深度 (0..1), 默认值与滑块初始 value 对齐
+      depth: {
+        synthDetune: 0.78, synthFilter: 0.72, synthMotion: 0.68,
+        vocalHarmony: 0.72, vocalDelay: 0.58, vocalColor: 0.64
+      },
+      // 模块开关状态 (旁通)
+      enabled: { synth: true, vocal: true, master: true },
+      _flowTimer: 0,
+
+      // 滑块 id → depth 键映射
+      sliderMap: {
+        synthDepthDetune: 'synthDetune',
+        synthDepthFilter: 'synthFilter',
+        synthDepthMotion: 'synthMotion',
+        vocalDepthHarmony: 'vocalHarmony',
+        vocalDepthDelay: 'vocalDelay',
+        vocalDepthColor: 'vocalColor'
+      },
+
+      init() {
+        // 1) 绑定参数滑块 → depth + 数值标签
+        Object.keys(this.sliderMap).forEach((id) => {
+          const el = document.getElementById(id);
+          const valEl = document.getElementById(id + 'Val');
+          if (!el) return;
+          const key = this.sliderMap[id];
+          const apply = () => {
+            const pct = parseInt(el.value, 10);
+            this.depth[key] = pct / 100;
+            if (valEl) valEl.textContent = pct + '%';
+          };
+          el.addEventListener('input', apply);
+          apply();
+        });
+
+        // 2) 绑定每个模块的 toggle(旁通) / collapse(折叠) 按钮 + 头部拖拽
+        document.querySelectorAll('.module').forEach((mod) => {
+          const name = mod.getAttribute('data-module');
+
+          // toggle: 旁通开关
+          const toggleBtn = mod.querySelector('[data-action="toggle"]');
+          if (toggleBtn) {
+            toggleBtn.addEventListener('click', () => {
+              const next = !(this.enabled[name]);
+              this.enabled[name] = next;
+              mod.setAttribute('data-enabled', next ? 'true' : 'false');
+              toggleBtn.classList.toggle('active', next);
+              toggleBtn.textContent = next ? 'On' : 'Off';
+              const statusEl = mod.querySelector('.module-footer span:last-child');
+              if (statusEl) statusEl.textContent = next ? 'Ready' : 'Bypassed';
+              // 应用到音频: master 关闭则整体静音, 否则按当前模式重算总线
+              if (Audio.ready) {
+                if (name === 'master') {
+                  Audio.masterGain.gain.rampTo(next ? 0.85 : 0, 0.12, Tone.now());
+                } else {
+                  Audio.setMode(State.mode);
+                }
+              }
+            });
+          }
+
+          // collapse: 折叠配置面板
+          const collapseBtn = mod.querySelector('[data-action="collapse"]');
+          if (collapseBtn) {
+            collapseBtn.addEventListener('click', () => {
+              const collapsed = mod.classList.toggle('collapsed');
+              collapseBtn.classList.toggle('active', collapsed);
+              collapseBtn.textContent = collapsed ? 'Open' : 'Fold';
+              this.updateFlow();
+            });
+          }
+
+          // 头部拖拽 (pointer 事件 + setPointerCapture)
+          const header = mod.querySelector('.module-header');
+          if (header) {
+            let dragging = false, startX = 0, startY = 0, baseL = 0, baseT = 0;
+            header.addEventListener('pointerdown', (e) => {
+              if (e.target.closest('button, input')) return; // 忽略按钮/滑块
+              dragging = true;
+              mod.classList.add('dragging');
+              startX = e.clientX; startY = e.clientY;
+              const rackRect = document.getElementById('patchBay').getBoundingClientRect();
+              const modRect = mod.getBoundingClientRect();
+              baseL = modRect.left - rackRect.left;
+              baseT = modRect.top - rackRect.top;
+              try { header.setPointerCapture(e.pointerId); } catch (_) {}
+            });
+            header.addEventListener('pointermove', (e) => {
+              if (!dragging) return;
+              const nx = baseL + (e.clientX - startX);
+              const ny = baseT + (e.clientY - startY);
+              mod.style.left = Math.max(0, nx) + 'px';
+              mod.style.top = Math.max(0, ny) + 'px';
+              this.updateFlow();
+            });
+            const end = (e) => {
+              if (!dragging) return;
+              dragging = false;
+              mod.classList.remove('dragging');
+              try { header.releasePointerCapture(e.pointerId); } catch (_) {}
+              this.updateFlow();
+            };
+            header.addEventListener('pointerup', end);
+            header.addEventListener('pointercancel', end);
+          }
+        });
+
+        this.updateFlow();
+      },
+
+      // 计算模块中心(相对 patchBay, 归一化到 0..100 viewBox)并绘制信号连线
+      _center(id) {
+        const mod = document.getElementById(id);
+        const rack = document.getElementById('patchBay');
+        if (!mod || !rack) return null;
+        const r = rack.getBoundingClientRect();
+        const m = mod.getBoundingClientRect();
+        const cx = ((m.left + m.width / 2) - r.left) / r.width * 100;
+        const cy = ((m.top + m.height / 2) - r.top) / r.height * 100;
+        return { x: cx, y: cy };
+      },
+
+      updateFlow() {
+        const synth = this._center('moduleSynth');
+        const vocal = this._center('moduleVocal');
+        const master = this._center('moduleMaster');
+        if (!synth || !vocal || !master) return;
+
+        const cubic = (a, b) => {
+          const mx = (a.x + b.x) / 2;
+          return `M ${a.x} ${a.y} C ${mx} ${a.y}, ${mx} ${b.y}, ${b.x} ${b.y}`;
+        };
+        const p1 = document.getElementById('flowSynthToMaster');
+        const p2 = document.getElementById('flowVocalToMaster');
+        if (p1) p1.setAttribute('d', cubic(synth, master));
+        if (p2) p2.setAttribute('d', cubic(vocal, master));
+
+        const place = (id, c) => {
+          const el = document.getElementById(id);
+          if (el) { el.setAttribute('cx', c.x); el.setAttribute('cy', c.y); }
+        };
+        place('flowSynthNode', synth);
+        place('flowVocalNode', vocal);
+        place('flowMasterNode', master);
+
+        // 高亮当前激活信号路径: 当前模式对应总线为实线, 旁通为虚淡
+        if (p1) p1.style.opacity = (State.mode === 'synth' && this.enabled.synth) ? '1' : '0.25';
+        if (p2) p2.style.opacity = (State.mode === 'vocal' && this.enabled.vocal) ? '1' : '0.25';
+      },
+
+      // 每帧更新电平表 + 指标读数
+      updateMeters() {
+        const lvl = Math.round(State.audioLevel * 100);
+        const synthActive = State.mode === 'synth' && this.enabled.synth;
+        const vocalActive = State.mode === 'vocal' && this.enabled.vocal;
+
+        const sBar = document.getElementById('synthMeterBar');
+        const vBar = document.getElementById('vocalMeterBar');
+        const mBar = document.getElementById('masterMeterBar');
+        if (sBar) sBar.style.width = (synthActive ? lvl : 0) + '%';
+        if (vBar) vBar.style.width = (vocalActive ? lvl : 0) + '%';
+        if (mBar) mBar.style.width = (this.enabled.master ? lvl : 0) + '%';
+
+        const set = (id, txt) => { const e = document.getElementById(id); if (e) e.textContent = txt; };
+        set('synthGestureMetric', State.gestureLabels.L);
+        set('synthEnergyMetric', Math.round(State.gestureRate * 100) + '%');
+        set('vocalChordMetric', Audio.currentChord || '—');
+        set('vocalMotionMetric', Math.round(State.R.speed * 100) + '%');
+        set('masterLevelMetric', lvl + '%');
+      }
+    };
+
+    // ==============================================
+    // 视觉系统 (真实 DOM 蝴蝶 + 物理跟随)
+    // ==============================================
+    const canvas = document.getElementById('stage');
+
+    const ctx = canvas.getContext('2d');
+    let W = 0, H = 0;
+    
+    function resize() {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+      // 窗口尺寸变化后重算模块信号连线坐标
+      if (typeof ModuleRack !== 'undefined') ModuleRack.updateFlow();
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    
+    const GestureFX = {
+      pts: { L: { x: 0.5, y: 0.5, on: false }, R: { x: 0.5, y: 0.5, on: false } },
+      trails: { L: [], R: [] },
+      
+      feed(hand, nx, ny) {
+        // 镜像 X 坐标符合用户直觉
+        const x = (1 - nx) * W;
+        const y = ny * H;
+        this.pts[hand] = { x, y, on: true };
+        this.trails[hand].push({ x, y, life: 1 });
+        if (this.trails[hand].length > 48) this.trails[hand].shift();
+      },
+      
+      tick() {
+        if (!State.L.present) this.pts.L.on = false;
+        if (!State.R.present) this.pts.R.on = false;
+        ['L', 'R'].forEach((hand) => {
+          this.trails[hand] = this.trails[hand]
+            .map((p) => ({ x: p.x, y: p.y, life: p.life - 0.02 }))
+            .filter((p) => p.life > 0);
+        });
+      }
+    };
+
+    function drawTrails() {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ['L', 'R'].forEach((hand) => {
+        const pts = GestureFX.trails[hand];
+        if (pts.length < 2) return;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        const hue = hand === 'L' ? 180 : 30;
+        const alpha = clamp(pts[pts.length - 1].life * 0.5, 0.08, 0.5);
+        ctx.strokeStyle = `hsla(${hue}, 80%, 70%, ${alpha})`;
+        ctx.shadowColor = `hsla(${hue}, 90%, 70%, 0.35)`;
+        ctx.shadowBlur = 12;
+        ctx.lineWidth = hand === 'L' ? 5 : 4;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+    
+    // 粒子系统
+    const particles = [];
+    
+    function spawnParticles(x, y, hue) {
+      for (let i = 0; i < 4; i++) {
+        particles.push({
+          x, y,
+          vx: (Math.random() - 0.5) * 3,
+          vy: (Math.random() - 0.5) * 3 - 1,
+          life: 1,
+          r: 4 + Math.random() * 10,
+          hue
+        });
+      }
+    }
+    
+    function updateParticles() {
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.02;
+        p.vx *= 0.97;
+        p.vy *= 0.97;
+        p.life -= 0.012;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+    }
+    
+    function drawParticles() {
+      ctx.globalCompositeOperation = 'lighter';
+      for (const p of particles) {
+        const a = p.life * 0.7;
+        const sat = 30 + State.audioLevel * 50;
+        const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+        g.addColorStop(0, `hsla(${p.hue}, ${sat}%, 75%, ${a})`);
+        g.addColorStop(1, `hsla(${p.hue}, ${sat}%, 60%, 0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    
+    // 真实 DOM 蝴蝶系统 (物理跟随 + 3D 扑翅)
+    class RealButterfly {
+      constructor(index) {
+        this.index = index;
+        this.x = Math.random() * W;
+        this.y = Math.random() * H;
+        this.vx = 0;
+        this.vy = 0;
+        this.angle = Math.random() * Math.PI * 2;
+        this.flapPhase = Math.random() * Math.PI * 2;
+        this.baseFlapSpeed = 0.15 + Math.random() * 0.1;
+        this.wanderOffset = Math.random() * 1000;
+        this.size = 60 + Math.random() * 40;
+        
+        // 蝴蝶目标点
+        this.targetX = this.x;
+        this.targetY = this.y;
+        
+        this.createElement();
+      }
+      
+      createElement() {
+        this.el = document.createElement('div');
+        this.el.className = 'butterfly';
+        this.el.innerHTML = `
+          <div class="butterfly-inner">
+            <div class="wing wing-left"></div>
+            <div class="wing wing-right"></div>
+            <div class="body"></div>
+          </div>
+        `;
+        document.getElementById('butterflies').appendChild(this.el);
+        
+        // 获取翅膀元素用于动画
+        this.wingLeft = this.el.querySelector('.wing-left');
+        this.wingRight = this.el.querySelector('.wing-right');
+      }
+      
+      update(dt) {
+        // 收集目标点（优先跟随食指指尖）并携带该手的速度/方向
+        const targets = [];
+        if (GestureFX.pts.L.on) targets.push({ x: GestureFX.pts.L.x, y: GestureFX.pts.L.y, speed: State.L.speed, dir: State.L.dir });
+        if (GestureFX.pts.R.on) targets.push({ x: GestureFX.pts.R.x, y: GestureFX.pts.R.y, speed: State.R.speed, dir: State.R.dir });
+        
+        if (targets.length > 0) {
+          // 每个蝴蝶跟随不同的手，带一点偏移
+          const t = targets[this.index % targets.length];
+          // 手势速度越快, 蝴蝶环绕半径越大、绕飞越快 -> 轨迹与运动速度联动
+          this.handSpeed = t.speed;
+          this.handDir = t.dir;
+          const swirl = 0.001 + t.speed * 0.004;
+          const offsetAngle = this.wanderOffset + performance.now() * swirl;
+          const offsetDist = (30 + t.speed * 70) + Math.sin(performance.now() * 0.002 + this.index) * 25;
+          // 沿运动方向前方引导, 让蝴蝶顺着手势路径飞 (无延迟跟随轨迹)
+          const lead = t.speed * 60;
+          this.targetX = t.x + Math.cos(t.dir) * lead + Math.cos(offsetAngle) * offsetDist;
+          this.targetY = t.y + Math.sin(t.dir) * lead + Math.sin(offsetAngle) * offsetDist;
+        } else {
+          this.handSpeed = 0;
+
+          // 没有手时自由飘动
+          this.targetX += Math.cos(this.wanderOffset + performance.now() * 0.0005) * 1.5;
+          this.targetY += Math.sin(this.wanderOffset * 1.3 + performance.now() * 0.0006) * 1.5;
+          
+          // 边界约束
+          this.targetX = Math.max(80, Math.min(W - 80, this.targetX));
+          this.targetY = Math.max(80, Math.min(H - 80, this.targetY));
+        }
+        
+        // 物理运动 - 弹簧 + 阻尼
+        const springStrength = 0.025;
+        const damping = 0.94;
+        
+        const dx = this.targetX - this.x;
+        const dy = this.targetY - this.y;
+        
+        this.vx += dx * springStrength;
+        this.vy += dy * springStrength;
+        this.vx *= damping;
+        this.vy *= damping;
+        
+        this.x += this.vx;
+        this.y += this.vy;
+        
+        // 计算朝向
+        const speed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+        if (speed > 0.1) {
+          const targetAngle = Math.atan2(this.vy, this.vx);
+          // 平滑旋转
+          let angleDiff = targetAngle - this.angle;
+          while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+          while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+          this.angle += angleDiff * 0.1;
+        }
+        
+        // 音画联动：音量越大，拍翅越快
+        const audioMultiplier = 1 + State.audioLevel * 2.5;
+        const flapSpeed = this.baseFlapSpeed * audioMultiplier;
+        this.flapPhase += flapSpeed;
+      }
+      
+      render() {
+        // 翅膀扑翅动画
+        const flapAmount = Math.sin(this.flapPhase);
+        const wingAngle = flapAmount * 60; // -60 到 60 度
+        
+        // 应用变换
+        this.wingLeft.style.transform = `rotateY(${-wingAngle}deg)`;
+        this.wingRight.style.transform = `rotateY(${wingAngle}deg)`;
+        
+        // 蝴蝶位置和整体旋转
+        const scale = 0.7 + State.audioLevel * 0.4;
+        const rotationDeg = this.angle * 180 / Math.PI + 90;
+        
+        this.el.style.left = (this.x - this.size/2) + 'px';
+        this.el.style.top = (this.y - this.size/2) + 'px';
+        this.el.style.transform = `translateZ(0) rotate(${rotationDeg}deg) scale(${scale})`;
+        
+        // 音量影响透明度
+        this.el.style.opacity = 0.6 + State.audioLevel * 0.4;
+      }
+    }
+    
+    // 创建真实蝴蝶
+    const butterflies = [];
+    const numButterflies = 5;
+    for (let i = 0; i < numButterflies; i++) {
+      butterflies.push(new RealButterfly(i));
+    }
+    
+    // 手部光晕
+    function drawHandGlow(pt, hue) {
+      if (!pt.on) return;
+      ctx.globalCompositeOperation = 'lighter';
+      const r = 80 + State.audioLevel * 120;
+      const sat = 35 + State.audioLevel * 45;
+      const g = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r);
+      g.addColorStop(0, `hsla(${hue}, ${sat}%, 75%, 0.45)`);
+      g.addColorStop(1, `hsla(${hue}, ${sat}%, 55%, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    
+    // 主渲染循环
+    let lastT = performance.now();
+    function render() {
+      const t = performance.now();
+      const dt = (t - lastT) / 1000;
+      lastT = t;
+      
+      // 清除画布
+      ctx.clearRect(0, 0, W, H);
+      
+      if (State.started) {
+        // 更新音频映射
+        Mapper.update();
+        document.getElementById('leftGestureVal').textContent = State.gestureLabels.L;
+        document.getElementById('rightGestureVal').textContent = State.gestureLabels.R;
+        document.getElementById('trackingVal').textContent = `${State.trackingStatus} · ${Math.round(State.lastFrameLatencyMs)}ms`;
+        
+        // 粒子效果
+        if (GestureFX.pts.L.on) spawnParticles(GestureFX.pts.L.x, GestureFX.pts.L.y, 180);
+        if (GestureFX.pts.R.on) spawnParticles(GestureFX.pts.R.x, GestureFX.pts.R.y, 30);
+        updateParticles();
+        
+        // 蝴蝶更新和渲染
+        butterflies.forEach(b => {
+          b.update(dt);
+          b.render();
+        });
+        
+        // 手部光晕
+        drawHandGlow(GestureFX.pts.L, 180);
+        drawHandGlow(GestureFX.pts.R, 30);
+        drawTrails();
+        
+        // 绘制粒子
+        drawParticles();
+
+        // 模块机架: 每帧更新电平/指标, 信号连线节流到 ~5fps
+        ModuleRack.updateMeters();
+        ModuleRack._flowTimer += dt;
+        if (ModuleRack._flowTimer > 0.2) {
+          ModuleRack._flowTimer = 0;
+          ModuleRack.updateFlow();
+        }
+      }
+      
+      GestureFX.tick();
+
+      requestAnimationFrame(render);
+    }
+
+    // ==============================================
+    // 录制系统
+    // ==============================================
+    const Recorder = {
+      mediaRecorder: null,
+      chunks: [],
+      
+      async start() {
+        // 获取画布视频流
+        const videoStream = canvas.captureStream(60);
+        
+        // 获取音频流（已经在 Audio.mediaStreamDest 中）
+        const combinedStream = new MediaStream([
+          ...videoStream.getVideoTracks(),
+          ...Audio.mediaStreamDest.stream.getAudioTracks()
+        ]);
+        
+        this.chunks = [];
+        // MIME 回退链: 不同浏览器编解码器支持不同
+        const candidates = [
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+          ''
+        ];
+        const mimeType = candidates.find(
+          (m) => m === '' || (window.MediaRecorder && MediaRecorder.isTypeSupported(m))
+        );
+        this.mediaRecorder = mimeType
+          ? new MediaRecorder(combinedStream, { mimeType })
+          : new MediaRecorder(combinedStream);
+        this.recordMime = this.mediaRecorder.mimeType || 'video/webm';
+
+        
+        this.mediaRecorder.ondataavailable = (e) => {
+          if (e.data.size > 0) this.chunks.push(e.data);
+        };
+        
+        this.mediaRecorder.onstop = () => {
+          const blob = new Blob(this.chunks, { type: 'video/webm' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `vibecoding-${Date.now()}.webm`;
+          a.click();
+          URL.revokeObjectURL(url);
+        };
+        
+        this.mediaRecorder.start();
+        State.recording = true;
+        document.getElementById('recBtn').classList.add('recording');
+        document.getElementById('recLabel').textContent = 'STOP';
+      },
+      
+      stop() {
+        if (this.mediaRecorder && State.recording) {
+          this.mediaRecorder.stop();
+          State.recording = false;
+          document.getElementById('recBtn').classList.remove('recording');
+          document.getElementById('recLabel').textContent = 'REC';
+        }
+      }
+    };
+
+    // ==============================================
+    // UI 交互
+    // ==============================================
+
+    
+    // 模式切换
+
+    document.getElementById('synthMode').addEventListener('click', () => {
+      State.mode = 'synth';
+      document.getElementById('synthMode').classList.add('active');
+      document.getElementById('vocalMode').classList.remove('active');
+      document.getElementById('hudMode').textContent = 'Synth Mode';
+      if (Audio.ready) Audio.setMode('synth');
+      updateHandDescriptions();
+    });
+    
+    document.getElementById('vocalMode').addEventListener('click', () => {
+      State.mode = 'vocal';
+      document.getElementById('vocalMode').classList.add('active');
+      document.getElementById('synthMode').classList.remove('active');
+      document.getElementById('hudMode').textContent = 'Vocal Harmony Mode';
+      if (Audio.ready) Audio.setMode('vocal');
+      updateHandDescriptions();
+    });
+    
+    function updateHandDescriptions() {
+      if (State.mode === 'synth') {
+        document.getElementById('leftHandDesc').innerHTML = `
+          <li><span>X</span><span>Detune</span></li>
+          <li><span>Y</span><span>Cutoff</span></li>
+          <li><span>Pinch</span><span>Resonance</span></li>
+        `;
+        document.getElementById('rightHandDesc').innerHTML = `
+          <li><span>X</span><span>Arp Speed</span></li>
+          <li><span>Y</span><span>LFO Depth</span></li>
+          <li><span>Open</span><span>Gate</span></li>
+        `;
+      } else {
+        document.getElementById('leftHandDesc').innerHTML = `
+          <li><span>X</span><span>Reverb</span></li>
+          <li><span>Y</span><span>Chord Type</span></li>
+          <li><span>Z</span><span>Space</span></li>
+        `;
+        document.getElementById('rightHandDesc').innerHTML = `
+          <li><span>X</span><span>Delay FB</span></li>
+          <li><span>Y</span><span>Chorus</span></li>
+          <li><span>Open</span><span>Gate</span></li>
+        `;
+      }
+    }
+    
+    // Mic 开关
+    document.getElementById('micSwitch').addEventListener('click', async () => {
+      const sw = document.getElementById('micSwitch');
+      sw.classList.toggle('on');
+      await Audio.setMic(sw.classList.contains('on'));
+    });
+    
+    // 录制按钮
+    document.getElementById('recBtn').addEventListener('click', () => {
+      if (State.recording) {
+        Recorder.stop();
+      } else {
+        Recorder.start();
+      }
+    });
+    
+    // 启动应用
+    async function startApp() {
+      const tapHint = document.getElementById('tapHint');
+      
+      try {
+        // 启动音频上下文
+        await Tone.start();
+        State.trackingStatus = 'Requesting Camera';
+        
+        // 初始化摄像头
+        const video = document.getElementById('cam');
+        const stream = await navigator.mediaDevices.getUserMedia({ 
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+          audio: false
+        });
+        video.srcObject = stream;
+        await new Promise((resolve) => {
+          video.onloadedmetadata = () => resolve();
+        });
+        await video.play().catch(() => {});
+        
+        // 初始化音频
+        Audio.init();
+
+        // 初始化模块机架 (滑块/拖拽/旁通/折叠/信号流)
+        ModuleRack.init();
+        
+        // 初始化手势识别
+        await Gestures.init(video);
+
+        
+        // 启用录制按钮
+        document.getElementById('recBtn').disabled = false;
+        
+        State.started = true;
+        tapHint.classList.add('hidden');
+        
+      } catch (e) {
+        console.error(e);
+        showError('启动失败: ' + (e.message || '未知错误') + ' — 请确保允许摄像头和麦克风权限');
+      }
+    }
+    
+    document.getElementById('tapHint').addEventListener('click', startApp);
+    
+    // 启动渲染循环
+    render();
+  </script>
+</body>
+</html>
